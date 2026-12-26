@@ -2,16 +2,25 @@
 using namespace juce;
 namespace D = juce::dsp;
 
-enum { TUNE, PITCH, COMP, DIST, CRUSH, EQ, WIDE, DELAY, REVERB, N };
-static const char* ids[N]   = {"tune","pitch","comp","dist","crush","eq","wide","delay","reverb"};
-static const char* names[N] = {"TUNE","PITCH","COMP","DIST","LOFI","AIR","WIDE","DELAY","REVERB"};
-static const char* artists[4] = {"ROMANCEPLANET","Joost","Playboi Carti","Sematary"};
-// -100 = module off; PITCH is in semitones
-static const float presets[4][N] = {
-  {1.0f,  3, .6f, .10f, -100, .8f,  .6f,  .25f, .25f},
-  {.95f,  0, .8f, .25f, -100, .7f,  .4f,  .20f, .15f},
-  {.85f,  2, .7f, .15f, -100, .6f,  .25f, .35f, .35f},
-  {.50f, -2, .9f, .85f, .45f, .35f, .3f,  .20f, .45f}};
+enum { TUNE, COMP, DIST, CRUSH, EQ, WIDE, DELAY, REVERB, N };
+static const char* ids[N]   = {"tune","comp","dist","crush","eq","wide","delay","reverb"};
+static const char* names[N] = {"AUTO-TUNE","COMP","DIST","LOFI","AIR","WIDE","DELAY","REVERB"};
+constexpr int A = 11;
+static const char* artists[A] = {"ROMANCEPLANET","Joost","Playboi Carti","Sematary",
+  "madk1d","BATO","\xd0\xa2\xd0\xb5\xd0\xbc\xd0\xbd\xd1\x8b\xd0\xb9 \xd0\xbf\xd1\x80\xd0\xb8\xd0\xbd\xd1\x86","tuborosho","nyan.mp3","shadowraze","zxcursed"};
+// -100 = module off
+static const float presets[A][N] = {
+  {1.0f, .6f, .10f, -100, .8f,  .6f,  .25f, .25f},
+  {.95f, .8f, .25f, -100, .7f,  .4f,  .20f, .15f},
+  {.85f, .7f, .15f, -100, .6f,  .25f, .35f, .35f},
+  {.50f, .9f, .85f, .45f, .35f, .3f,  .20f, .45f},
+  {.90f, .75f,.20f, -100, .65f, .3f,  .15f, .15f},
+  {.85f, .7f, .30f, -100, .55f, .35f, .25f, .25f},
+  {.95f, .8f, .40f, .20f, .6f,  .4f,  .30f, .30f},
+  {.80f, .85f,.50f, .25f, .7f,  .3f,  .15f, .15f},
+  {1.0f, .7f, .15f, .15f, .9f,  .65f, .30f, .30f},
+  {.90f, .75f,.35f, -100, .5f,  .4f,  .30f, .35f},
+  {.85f, .8f, .45f, .15f, .45f, .5f,  .35f, .45f}};
 
 struct Catat : AudioProcessor
 {
@@ -35,7 +44,7 @@ struct Catat : AudioProcessor
         for (int i = 0; i < N; ++i) {
             String id = ids[i];
             l.add(std::make_unique<AudioParameterBool>(ParameterID{id + "On", 1}, String(names[i]) + " on", presets[0][i] > -99));
-            NormalisableRange<float> r = i == PITCH ? NormalisableRange<float>(-12, 12, 1) : NormalisableRange<float>(0, 1, .01f);
+            NormalisableRange<float> r = NormalisableRange<float>(0, 1, .01f);
             l.add(std::make_unique<AudioParameterFloat>(ParameterID{id, 1}, names[i], r, jmax(0.0f, presets[0][i])));
         }
         l.add(std::make_unique<AudioParameterChoice>(ParameterID{"key", 1}, "Key",
@@ -124,7 +133,7 @@ struct Catat : AudioProcessor
         hp.process(ctx);
 
         // tune + transpose (two crossfaded delay taps)
-        const bool tune = on(TUNE), shift = on(PITCH);
+        const bool tune = on(TUNE);
         for (int s = 0; s < n; ++s) {
             det[(size_t) dpos] = 0.5f * (c[0][s] + c[1][s]);
             dpos = (dpos + 1) % (int) det.size();
@@ -132,13 +141,13 @@ struct Catat : AudioProcessor
             float speed = tune ? val("tune") : 0.0f;
             float k = 1.0f - std::exp(-1.0f / (float) (sr * (0.002 + 0.2 * (1 - speed))));
             corr += k * ((tune ? target : 0.0f) - corr);
-            float semis = corr + (shift ? val("pitch") : 0.0f);
+            float semis = corr;
             phase += (1.0f - std::pow(2.0f, semis / 12.0f)) / win;
             phase -= std::floor(phase);
             float g = std::pow(std::sin(MathConstants<float>::pi * phase), 2.0f);
             for (int ch = 0; ch < 2; ++ch) {
                 ring[ch][(size_t) pos] = c[ch][s];
-                c[ch][s] = (tune || shift)
+                c[ch][s] = tune
                     ? g * tap(ch, phase * win) + (1 - g) * tap(ch, std::fmod(phase + .5f, 1.0f) * win)
                     : tap(ch, win * .5f);
             }
@@ -216,20 +225,21 @@ struct Catat : AudioProcessor
 struct Editor : AudioProcessorEditor
 {
     Catat& p;
-    TextButton artist[4];
+    TextButton artist[A];
     ToggleButton power[N];
     Slider knob[N];
     ComboBox key, scale;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> sa[N];
+    // header art is drawn in code
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> ba[N];
     std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> ka, sca;
     const Colour accent { 0xffff3d7f };
 
     Editor(Catat& o) : AudioProcessorEditor(o), p(o)
     {
-        for (int a = 0; a < 4; ++a) {
+        for (int a = 0; a < A; ++a) {
             addAndMakeVisible(artist[a]);
-            artist[a].setButtonText(artists[a]);
+            artist[a].setButtonText(String::fromUTF8(artists[a]));
             artist[a].setColour(TextButton::buttonOnColourId, accent);
             artist[a].onClick = [this, a] { p.applyArtist(a); mark(); };
         }
@@ -248,35 +258,85 @@ struct Editor : AudioProcessorEditor
         scale.addItemList({"Chromatic","Major","Minor"}, 1);
         ka  = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(p.state, "key", key);
         sca = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(p.state, "scale", scale);
-        mark(); setSize(900, 330);
+        mark(); setSize(940, 530);
     }
     void mark()
     {
         int cur = p.state.state.getProperty("artist", 0);
-        for (int a = 0; a < 4; ++a) artist[a].setToggleState(a == cur, dontSendNotification);
+        for (int a = 0; a < A; ++a) artist[a].setToggleState(a == cur, dontSendNotification);
     }
-    Rectangle<int> card(int i) const { return { 14 + i * 98, 130, 88, 150 }; }
+    Rectangle<int> card(int i) const { return { 14 + i * 116, 310, 100, 170 }; }
+    static void tri(Graphics& g, float x1, float y1, float x2, float y2, float x3, float y3)
+    { Path t; t.addTriangle(x1, y1, x2, y2, x3, y3); g.fillPath(t); }
+    void drawCat(Graphics& g)
+    {
+        Rectangle<float> f(385, 8, 170, 190);
+        g.setGradientFill(ColourGradient(accent, f.getX(), f.getY(), Colour(0xff5ce1ff), f.getRight(), f.getBottom(), false));
+        g.fillRoundedRectangle(f, 14);
+        g.setColour(Colour(0xffffd6e8)); g.fillRoundedRectangle(f.reduced(6).withTrimmedBottom(22), 10);
+        const Colour black(0xff17131c);
+        g.setColour(black);
+        g.fillEllipse(425, 120, 90, 90 - 40);                    // body
+        tri(g, 420, 75, 424, 25, 462, 52); tri(g, 520, 75, 516, 25, 478, 52);
+        g.fillEllipse(415, 42, 110, 96);                         // head
+        g.setColour(accent);
+        tri(g, 428, 55, 429, 36, 446, 49); tri(g, 512, 55, 511, 36, 494, 49);
+        for (float x : { 436.0f, 478.0f }) {                     // eyes
+            g.setColour(Colour(0xffffe66d)); g.fillEllipse(x, 74, 26, 30);
+            g.setColour(black);              g.fillEllipse(x + 6, 78, 15, 23);
+            g.setColour(Colours::white);     g.fillEllipse(x + 8, 80, 7, 7); g.fillEllipse(x + 16, 93, 3, 3);
+        }
+        g.setColour(accent);
+        tri(g, 465, 106, 475, 106, 470, 112);                    // nose
+        g.setColour(accent.withAlpha(0.45f)); g.fillEllipse(424, 105, 16, 9); g.fillEllipse(500, 105, 16, 9);
+        g.setColour(Colours::white.withAlpha(0.8f));
+        for (int i = -1; i <= 1; ++i) {                          // whiskers
+            g.drawLine(432, 112 + i * 4.0f, 400, 112 + i * 10.0f, 1.2f);
+            g.drawLine(508, 112 + i * 4.0f, 540, 112 + i * 10.0f, 1.2f);
+        }
+        g.setFont(Font(FontOptions(13.0f, Font::bold)));
+        g.drawText("catat cat  #001", 385, 174, 170, 20, Justification::centred);
+    }
     void paint(Graphics& g) override
     {
-        g.fillAll(Colour(0xff121016));
-        g.setColour(accent); g.setFont(Font(FontOptions(34.0f, Font::bold)));
-        g.drawText("catat", 16, 10, 200, 40, Justification::centredLeft);
+        g.setGradientFill(ColourGradient(Colour(0xff241a33), 0, 0, Colour(0xff0b0a10), 0, 530, false));
+        g.fillAll();
+        Random r(7);
+        for (int i = 0; i < 90; ++i) {
+            g.setColour(Colours::white.withAlpha(r.nextFloat() * 0.5f));
+            float d = 1 + r.nextFloat() * 2; g.fillEllipse(r.nextFloat() * 940, r.nextFloat() * 530, d, d);
+        }
+        g.setColour(accent); g.setFont(Font(FontOptions(48.0f, Font::bold)));
+        g.drawText("catat", 20, 50, 250, 56, Justification::centredLeft);
+        g.setColour(Colours::white.withAlpha(0.6f)); g.setFont(Font(FontOptions(14.0f)));
+        g.drawText("VOCAL CHAIN", 22, 106, 250, 20, Justification::centredLeft);
+        for (int i = 0; i < 40; ++i) {                           // decorative wave
+            float h = 8 + 40 * std::abs(std::sin(i * 0.45f) * std::cos(i * 0.17f));
+            g.setColour(accent.interpolatedWith(Colour(0xff5ce1ff), i / 40.0f));
+            g.fillRoundedRectangle(630 + i * 7.0f, 95 - h / 2, 4, h, 2);
+        }
+        drawCat(g);
         for (int i = 0; i < N; ++i) {
-            g.setColour(Colour(0xff201c28)); g.fillRoundedRectangle(card(i).toFloat(), 8);
-            g.setColour(power[i].getToggleState() ? accent : Colours::darkgrey);
-            g.drawRoundedRectangle(card(i).toFloat(), 8, 1.5f);
-            if (i < N - 1) g.drawArrow({ (float) card(i).getRight(), 205.0f, (float) card(i).getRight() + 10, 205.0f }, 2, 7, 6);
+            auto c = card(i).toFloat(); bool lit = power[i].getToggleState();
+            if (lit) { g.setColour(accent.withAlpha(0.18f)); g.fillRoundedRectangle(c.expanded(4), 13); }
+            g.setGradientFill(ColourGradient(Colour(0xff302840), 0, c.getY(), Colour(0xff17131f), 0, c.getBottom(), false));
+            g.fillRoundedRectangle(c, 10);
+            g.setColour(lit ? accent : Colours::darkgrey); g.drawRoundedRectangle(c, 10, 1.5f);
+            g.fillEllipse(c.getCentreX() - 4, c.getBottom() - 18, 8, 8);   // LED
+            g.setColour(Colours::white.withAlpha(0.45f)); g.setFont(Font(FontOptions(11.0f)));
+            g.drawText(String(i + 1).paddedLeft('0', 2), card(i).translated(0, -18).withHeight(14), Justification::centred);
+            if (i < N - 1) { g.setColour(accent); g.drawArrow({ c.getRight() + 2, 395.0f, c.getRight() + 15, 395.0f }, 2, 8, 6); }
         }
     }
     void resized() override
     {
-        for (int a = 0; a < 4; ++a) artist[a].setBounds(14 + a * 219, 64, 210, 40);
+        for (int a = 0; a < A; ++a) artist[a].setBounds(a < 6 ? 14 + a * 153 : 90 + (a - 6) * 153, a < 6 ? 208 : 248, 147, 34);
         for (int i = 0; i < N; ++i) {
             auto r = card(i).reduced(4);
             power[i].setBounds(r.removeFromTop(28));
-            knob[i].setBounds(r);
+            knob[i].setBounds(r.withTrimmedBottom(18));
         }
-        key.setBounds(14, 292, 80, 26); scale.setBounds(104, 292, 130, 26);
+        key.setBounds(14, 494, 80, 26); scale.setBounds(104, 494, 130, 26);
     }
 };
 
